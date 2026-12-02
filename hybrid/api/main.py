@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import random
+import re
 import shutil
 import subprocess
 import tempfile
@@ -212,6 +213,19 @@ async def generate(video: Path, prompt: str, negative_prompt: str, seed: int, du
     dst.write_bytes(response.content)
 
 
+# The comment of a marker the plugin wrote is "sfx: a cat meows twice (confidence 0.80)":
+# the kind in front, a note of the plugin's own behind ("(hybrid run)", "(reference)"). A
+# caller that sends the comment as it is (the plugin up to 0.1.1) gets it cleaned here, so
+# that neither ends up in the generation prompt and the library search.
+MARKER_KIND = re.compile(r"^\s*(?:dialogue|foley|sfx|ambience|music)\s*:\s*", re.IGNORECASE)
+MARKER_NOTES = re.compile(r"(?:\s*\((?:confidence [0-9.]+|hybrid run|reference)\))+\s*$", re.IGNORECASE)
+
+
+def clean_description(text: str) -> str:
+    """An event's description without the kind in front and the plugin's notes at the end."""
+    return MARKER_NOTES.sub("", MARKER_KIND.sub("", text)).strip()
+
+
 def parse_events(raw: Optional[str], video_length: float) -> list[dict]:
     if not raw:
         return []
@@ -229,7 +243,8 @@ def parse_events(raw: Optional[str], video_length: float) -> list[dict]:
         end = min(max(end, start), video_length)
         if start >= video_length:
             continue
-        events.append({"label": str(item.get("label") or "sound"), "description": str(item.get("description") or ""),
+        events.append({"label": str(item.get("label") or "sound"),
+                       "description": clean_description(str(item.get("description") or "")),
                        "category": str(item.get("category") or "sfx"), "start_seconds": start, "end_seconds": end,
                        "temporal": str(item.get("temporal") or "")})
     return events
@@ -433,7 +448,9 @@ async def hybrid(
     """One sound per event; with `match`, library pieces that sound like each one alongside.
     `events` (JSON list, optional) are relative to the start of the sent video; without
     them the spotting service finds them, kept to the kinds in `categories` (comma-separated:
-    dialogue, foley, sfx, ambience, music) when given.
+    dialogue, foley, sfx, ambience, music) when given. A description sent as a marker's
+    comment ("sfx: a cat meows (confidence 0.80)") loses the kind in front and the plugin's
+    notes at the end before it becomes the prompt.
     The negative prompt of each sound is built here: the labels of the other events that
     overlap it in time (so the water does not get the birds), the fixed list against
     voices and music for everything but dialogue and music, and `negative_prompt` on top.

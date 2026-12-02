@@ -36,6 +36,12 @@ the plugin sends are split at the picture cuts inside the clip (asked from the
 spotting service's `/cuts`), the way spotted events are; ambience, music and
 dialogue carry on across cuts.
 
+A `description` may be the comment of a marker as the plugin writes it: the kind
+in front (`sfx:`) and the plugin's own notes at the end (`(confidence 0.80)`,
+`(hybrid run)`, `(reference)`) are taken off before the text becomes the
+generation prompt and the search text, and a description that is empty without
+them falls back to the label.
+
 `/hybrid` answers:
 
 ```json
