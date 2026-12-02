@@ -179,12 +179,17 @@ VOICES_AND_MUSIC = "voices, music, melody, singing, speech, interference"
 def negative_for(event: dict, events: list[dict], user_negative: str) -> str:
     """The negative prompt of one event: the labels of the other events overlapping it in
     time (each sound is meant to be one thing, the others have their own sounds), the
-    voices/music list unless the event is dialogue or music, and what the user typed."""
+    voices/music list unless the event is dialogue or music, and what the user typed.
+    An ambience is never named in it: it is the bed the other sounds lie in and tends to
+    sound like them (the birds of a forest, the cars of a street), so its label pushes an
+    event away from its own sound. A bird's chirp with "Forest, early morning" in the
+    negative prompt sounded like a bird in one of six seeds, without it in five of six
+    (by CLAP, closer to "birds chirping" than to "music")."""
     start, end = float(event.get("start_seconds", 0.0)), float(event.get("end_seconds", 0.0))
     own = (str(event.get("label") or "")).strip().lower()
     parts: list[str] = []
     for other in events:
-        if other is event:
+        if other is event or str(other.get("category", "")).lower() == "ambience":
             continue
         label = (str(other.get("label") or "")).strip()
         if not label or label.lower() == own or label.lower() in (x.lower() for x in parts):
@@ -452,8 +457,9 @@ async def hybrid(
     comment ("sfx: a cat meows (confidence 0.80)") loses the kind in front and the plugin's
     notes at the end before it becomes the prompt.
     The negative prompt of each sound is built here: the labels of the other events that
-    overlap it in time (so the water does not get the birds), the fixed list against
-    voices and music for everything but dialogue and music, and `negative_prompt` on top.
+    overlap it in time (so the water does not get the birds), except those of ambiences,
+    the fixed list against voices and music for everything but dialogue and music, and
+    `negative_prompt` on top.
     `ambience_handle_seconds`: an ambience piece keeps that much of its recording before
     and after the matched stretch (`handle_before_seconds` per piece), for fades.
     `split_gain`: how much the length-weighted similarity must improve for a generated
