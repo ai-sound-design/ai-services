@@ -40,7 +40,8 @@ ENV HF_HOME=/cache/huggingface \
 WORKDIR /app
 EXPOSE 8020
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8020/status', timeout=4).status==200 else 1)"
+# /status asks Docker and the database; while the models download it can take a few seconds
+HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 \
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8020/status', timeout=12).status==200 else 1)"
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8020", "--log-level", "warning"]

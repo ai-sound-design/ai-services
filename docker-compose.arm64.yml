@@ -1,0 +1,33 @@
+# ARM64 machines with an NVIDIA GPU (Windows on ARM with an RTX Spark N1X, DGX Spark):
+# the same stack, its GPU services built on an ARM64 PyTorch base image, since
+# pytorch/pytorch exists for amd64 only. Every other image (Postgres with pgvector,
+# Ollama, the slim Python services) is published for arm64 already.
+#
+#   docker build -t ai-sound-design/torch-base:arm64 -f arm64/torch-base.Dockerfile .
+#   docker compose -f docker-compose.yml -f docker-compose.arm64.yml up -d --build
+#
+# install.ps1 does both on its own when Windows runs on ARM64, and writes
+# COMPOSE_FILE into .env so that plain "docker compose" commands use this file too.
+
+x-arm64-torch: &arm64-torch
+  BASE_IMAGE: ai-sound-design/torch-base:arm64
+
+services:
+  mmaudio-api:
+    build:
+      args:
+        <<: *arm64-torch
+        TORCH_PINS: "torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0"
+        TORCHCODEC: "0.11.0"
+
+  sound-search-api:
+    build:
+      args: *arm64-torch
+
+  indexer:
+    build:
+      args: *arm64-torch
+
+  setup:
+    build:
+      args: *arm64-torch
