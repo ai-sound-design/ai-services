@@ -1233,34 +1233,30 @@ async def generate_audio(
         prompt_snippet = sanitize_filename(prompt if prompt else "generated")
         model_formatted = format_model_name(model_name)
         
+        # Written with soundfile (libsndfile, which MMAudio's librosa brings), not torchaudio:
+        # from torchaudio 2.9 on its save and load go through torchcodec, whose builds are tied
+        # to one torch and one CUDA (the ARM64 image's torch 2.11 has no CPU-only match). Both
+        # files come from the same samples, so the WAV no longer passes through the FLAC.
+        import soundfile as sf
+        audio_np = audio.detach().float().cpu().numpy()
+        audio_np = audio_np.T if audio_np.ndim == 2 else audio_np  # (samples, channels)
+        channels = 1 if audio_np.ndim == 1 else audio_np.shape[1]
+
         # Save as FLAC first (like demo.py)
         flac_filename = f"{prompt_snippet}_{seed}_{model_formatted}_{timestamp}.flac"
         flac_path = CACHE_DIR / flac_filename
-        torchaudio.save(flac_path, audio, target_sample_rate)
+        sf.write(str(flac_path), audio_np, target_sample_rate, subtype='PCM_24')
         logger.info(f"Audio file saved as {flac_path}")
         
         # Convert to WAV if requested (for Pro Tools PTSL compatibility)
         if output_format == "wav":
-            logger.info("Converting FLAC to WAV (24-bit PCM) for Pro Tools compatibility...")
+            logger.info("Writing WAV (24-bit PCM) for Pro Tools compatibility...")
             convert_start = time.time()
             
             wav_filename = f"{prompt_snippet}_{seed}_{model_formatted}_{timestamp}.wav"
             wav_path = CACHE_DIR / wav_filename
-            
-            # Use soundfile for reliable 24-bit PCM (torchaudio has encoding parameter issues)
-            try:
-                import soundfile as sf
-                waveform, sample_rate = torchaudio.load(flac_path)
-                # Convert to numpy for soundfile (transpose for correct shape)
-                audio_np = waveform.cpu().numpy().T  # Shape: (samples, channels)
-                sf.write(str(wav_path), audio_np, sample_rate, subtype='PCM_24')
-                logger.info(f"✅ WAV saved: 24-bit PCM, {sample_rate}Hz, {waveform.shape[0]}ch")
-            except ImportError:
-                # Fallback to torchaudio (may produce 16-bit on some systems)
-                logger.warning("soundfile not available, using torchaudio (may not be 24-bit)")
-                waveform, sample_rate = torchaudio.load(flac_path)
-                torchaudio.save(wav_path, waveform, sample_rate)
-                logger.info(f"⚠️  WAV saved with torchaudio (bit depth may vary)")
+            sf.write(str(wav_path), audio_np, target_sample_rate, subtype='PCM_24')
+            logger.info(f"✅ WAV saved: 24-bit PCM, {target_sample_rate}Hz, {channels}ch")
             
             convert_time = time.time() - convert_start
             logger.info(f"Converted to WAV in {convert_time:.2f}s")

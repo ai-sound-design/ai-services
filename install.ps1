@@ -86,8 +86,10 @@ Ok "$gpu"
 Step "Docker Desktop"
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Fail "Docker Desktop is not installed. Install it (with the WSL 2 backend, the default), start it once, then run this script again:" "https://docs.docker.com/desktop/setup/install/windows-install/" }
 if ((Quiet "docker info") -ne 0) {
-    $app = "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe"
-    if (Test-Path $app) {
+    # Installed for all users, or (the per-user installation) under the account's programs
+    $app = @("$env:ProgramFiles\Docker\Docker\Docker Desktop.exe", "$env:LocalAppData\Programs\DockerDesktop\Docker Desktop.exe") |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($app) {
         Warn "Docker Desktop is installed but not running; starting it"
         Start-Process $app
         $deadline = (Get-Date).AddMinutes(3)
@@ -96,7 +98,11 @@ if ((Quiet "docker info") -ne 0) {
     if ((Quiet "docker info") -ne 0) { Fail "Docker Desktop does not answer. Start it from the Start menu, wait until its whale icon is steady, then run this script again." "https://docs.docker.com/desktop/setup/install/windows-install/" }
 }
 $version = Capture "docker version --format {{.Server.Version}}"
-Ok "Docker $version is running"
+# The engine's architecture, not this process's: on Windows on ARM a script may run
+# under x64 emulation, but Docker Desktop runs linux/arm64 containers there
+$engineArch = Capture "docker version --format {{.Server.Arch}}"
+$arm64 = $engineArch -eq "arm64"
+Ok "Docker $version is running ($engineArch)"
 if ((Quiet "docker compose version") -ne 0) { Fail "Docker Compose v2 is missing; update Docker Desktop:" "https://docs.docker.com/desktop/release-notes/" }
 
 Step "GPU inside containers"
@@ -111,17 +117,35 @@ $content = ""
 if (Test-Path $wslconfig) { $content = Get-Content $wslconfig -Raw }
 $memory = 0
 if ($content -match "(?m)^\s*memory\s*=\s*(\d+)\s*GB") { $memory = [int]$Matches[1] }
-if ($memory -ge 24) {
+# What Windows sees: on machines whose GPU shares the memory (Windows on ARM with an RTX
+# Spark N1X) the firmware reserves the GPU's part, which Windows then does not count.
+# There the models live in that part, not in the VM (the driver allocates it outside the
+# VM), so the VM needs less and must leave Windows enough: total minus 16 GB, at most 24.
+$total = [math]::Round($os.TotalVisibleMemorySize / 1MB)
+$wanted = 24
+if ($arm64) { $wanted = [math]::Max(8, [math]::Min(24, $total - 16)) }
+if ($memory -ge $wanted) {
     Ok "$wslconfig gives the VM $memory GB"
 } else {
-    $total = [math]::Round($os.TotalVisibleMemorySize / 1MB)
-    if ($total -lt 32) { Warn "This machine has $total GB; MMAudio needs about 10 GB inside the VM, 24 GB are recommended for the VM and the machine should have 32 GB." }
+    if (-not $arm64 -and $total -lt 32) { Warn "This machine has $total GB; MMAudio needs about 10 GB inside the VM, 24 GB are recommended for the VM and the machine should have 32 GB." }
     if ($content -notmatch "(?m)^\s*\[wsl2\]") { $content = $content.TrimEnd() + "`r`n[wsl2]`r`n" }
-    if ($content -match "(?m)^\s*memory\s*=") { $content = $content -replace "(?m)^\s*memory\s*=.*$", "memory=24GB" }
-    else { $content = $content -replace "(?m)^\s*\[wsl2\]\s*$", "[wsl2]`r`nmemory=24GB" }
+    if ($content -match "(?m)^\s*memory\s*=") { $content = $content -replace "(?m)^\s*memory\s*=.*$", "memory=${wanted}GB" }
+    else { $content = $content -replace "(?m)^\s*\[wsl2\]\s*$", "[wsl2]`r`nmemory=${wanted}GB" }
     Set-Content -Path $wslconfig -Value $content -Encoding ASCII
     $needsRestart = $true
-    Ok "wrote memory=24GB into $wslconfig"
+    Ok "wrote memory=${wanted}GB into $wslconfig ($total GB visible to Windows)"
+}
+if ($arm64) {
+    # The VM keeps what a build or a download read as page cache and does not give it back to
+    # Windows; with 32 GB visible that leaves Windows short. dropCache returns it when idle.
+    $content = ""
+    if (Test-Path $wslconfig) { $content = Get-Content $wslconfig -Raw }
+    if ($content -notmatch "(?m)^\s*autoMemoryReclaim\s*=") {
+        $content = $content -replace "(?m)^\s*\[wsl2\]\s*$", "[wsl2]`r`nautoMemoryReclaim=dropCache"
+        Set-Content -Path $wslconfig -Value $content -Encoding ASCII
+        $needsRestart = $true
+        Ok "wrote autoMemoryReclaim=dropCache into $wslconfig (the VM's cache goes back to Windows)"
+    }
 }
 
 Step "Docker's disk"
@@ -410,6 +434,17 @@ if ($Ollama -eq "host") {
     Set-EnvValue "BUNDLED_OLLAMA" "1"
     if ((Env-Value "VLM_URL") -match "host\.docker\.internal") { Set-EnvValue "VLM_URL" "http://ollama:11434"; Set-EnvValue "VLM_API" "ollama" }
     Ok "the stack runs its own Ollama container (BUNDLED_OLLAMA=1); the model is fetched on the first start"
+}
+
+if ($arm64) {
+    # pytorch/pytorch exists for amd64 only: the GPU services are built on an ARM64 PyTorch
+    # base image of our own. COMPOSE_FILE in .env makes every "docker compose" command in
+    # this folder (the setup page's, the installer's, a user's) take the ARM64 file as well.
+    Step "ARM64: building the PyTorch base image (the first time downloads about 4 GB)"
+    Set-EnvValue "COMPOSE_PATH_SEPARATOR" ":"
+    Set-EnvValue "COMPOSE_FILE" "docker-compose.yml:docker-compose.arm64.yml"
+    Ok "COMPOSE_FILE=docker-compose.yml:docker-compose.arm64.yml in .env"
+    if ((Run "docker build -t ai-sound-design/torch-base:arm64 -f arm64/torch-base.Dockerfile arm64") -ne 0) { Fail "The ARM64 base image could not be built; see the messages above." }
 }
 
 Step "Building the images (the first time pulls the PyTorch base image: several GB)"

@@ -105,6 +105,28 @@ twice.
   loading. Put `memory=24GB` under `[wsl2]` in `%UserProfile%\.wslconfig` and
   run `wsl --shutdown` once.
 
+### Windows on ARM (and other arm64 hosts)
+
+On an ARM64 Windows PC with an NVIDIA GPU (for example an RTX Spark / N1X),
+Docker Desktop runs linux/arm64 containers with the GPU. The PyTorch base image
+used on x64 exists for amd64 only, so there the images build on
+`ai-sound-design/torch-base:arm64` (`arm64/torch-base.Dockerfile`: Python 3.12
+with the CUDA 13.0 wheels of PyTorch 2.11) and `docker-compose.arm64.yml` adds
+the matching build arguments. `install.ps1` detects an arm64 Docker engine,
+builds the base image, and sets `COMPOSE_FILE` in `.env` so that a plain
+`docker compose` uses both files. By hand:
+
+```powershell
+docker build -t ai-sound-design/torch-base:arm64 -f arm64/torch-base.Dockerfile arm64
+docker compose -f docker-compose.yml -f docker-compose.arm64.yml up -d --build
+```
+
+Such PCs share their memory with the GPU and Windows sees only part of it, so
+`install.ps1` gives the Docker VM the visible memory minus 16 GB (at most 24 GB)
+and sets `autoMemoryReclaim=dropCache`. Running the services without Docker
+(`install_windows.ps1`) is not possible on ARM: PyTorch has no CUDA build for
+Windows on ARM.
+
 ### Windows: install.ps1
 
 On Windows one script does the first start and opens the setup page:
